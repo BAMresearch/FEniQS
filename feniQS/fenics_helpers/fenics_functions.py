@@ -577,8 +577,9 @@ class IntegralMeasureOverCells:
     def dx(self):
         return self._measure(self._tag)
 
-def compute_residual(F, bcs_dofs, reaction_dofs=[], logger=None, u_sol=None, u_F=None, write_residual_vector=False):
+def compute_residual(F, bcs_dofs, reaction_dofs=[], logger=None, u_sol=None, u_F=None, write_residual_vector=False, t=None):
     """
+    t:         Time (optional), only to label the log message
     F:         Form of the variational problem (F==0)
     bcs_dofs:  The global DOFs of Dirichlet boundary conditions of the variational problem
     u_sol:     The solution at which the residual is computed.
@@ -603,10 +604,10 @@ def compute_residual(F, bcs_dofs, reaction_dofs=[], logger=None, u_sol=None, u_F
     res = [r for i, r in enumerate(res) if i not in bcs_dofs]
     b_norm = np.linalg.norm(res)
     if logger is not None:
-        logger.debug('\nComputed residual norm excluding all Dirichlet BCs. = ' + str(b_norm))
+        t_str = '' if t is None else f"t = {float(t):.6g} | "
+        logger.debug(f"{t_str}Residual norm excluding all Dirichlet BCs = {float(b_norm):.6e}")
         if write_residual_vector:
-            logger.debug('\nComputed residual vector excluding Dirichlet BCs.:\n' + str(res))
-        logger.debug('\nComputed residual at given reaction DOFs (reaction forces) = ' + str(reaction_forces_groups))
+            logger.debug("Residual vector excluding Dirichlet BCs:\n" + ' '.join(f"{float(r):.6e}" for r in res))
     return reaction_forces_groups, b_norm
 
 def create_fenics_function(f_vals, f_space):

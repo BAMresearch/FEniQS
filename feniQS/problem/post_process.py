@@ -78,6 +78,10 @@ class PostProcessEvalFunc:
 class PostProcess:
     def __init__(self, fen, _name='', out_path=None, reaction_dofs=[] \
                  , log_residual_vector=False, write_files=True):
+        """
+        log_residual_vector: If True, the residual vector at all free DOFs (excluding Dirichlet BCs) is written to the log at every time.
+            The residual norm at free DOFs is always logged, independent of this flag.
+        """
         self.fen = fen
         self.reaction_dofs = reaction_dofs # for which, the reaction force (residual) will be calculated
         self.log_residual_vector = log_residual_vector
@@ -117,7 +121,7 @@ class PostProcess:
         self.ts.append(t)
         
         reaction_forces_groups, b_norm = compute_residual(F=self.fen.get_F_and_u()[0], bcs_dofs=self.fen.bcs_DR_dofs + self.fen.bcs_DR_inhom_dofs, \
-                                             reaction_dofs=self.reaction_dofs, logger=logger, write_residual_vector=self.log_residual_vector)
+                                             reaction_dofs=self.reaction_dofs, logger=logger, write_residual_vector=self.log_residual_vector, t=t)
         assert len(reaction_forces_groups) == len(self.reaction_dofs)
         self.residual_norms.append(b_norm)
         
