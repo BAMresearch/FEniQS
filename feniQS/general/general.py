@@ -500,8 +500,11 @@ class LoggerSetup:
         self.console.addHandler(ch)
         
         # file logger (log to file)
-        self.file = logging.getLogger('file')
+        self.file = logging.getLogger('file:' + os.path.abspath(self.file_name)) # Much safer to include the file name in the logger name.
         self.file.setLevel(logging.DEBUG)
+        self.file.propagate = False # (the messages must go only to this file, not to the root logger)
+        for h in self.file.handlers: # (only if the same file is set again) release the previous handler
+            h.close()
         self.file.handlers = []
         # create and add file handler
         fh = logging.FileHandler(self.file_name, mode='w+') # "w+" is for overwriting
