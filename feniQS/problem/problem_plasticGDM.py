@@ -164,6 +164,7 @@ class FenicsPlasticGDM(FenicsProblem):
         self.assembler.assemble(self.b, self.u_mix.vector())
         nRes0 = self.b.norm("l2")
         nRes = nRes0
+        self._record_residual_norm(self.b)
         print("Time increment = ", str(t))
         print("    Residual_" + str(it) + " =", nRes)
         if nRes0==0: # trivial solution
@@ -183,6 +184,7 @@ class FenicsPlasticGDM(FenicsProblem):
                 self.assembler.assemble(self.A)
                 self.assembler.assemble(self.b, self.u_mix.vector())
                 nRes = self.b.norm("l2")
+                self._record_residual_norm(self.b)
                 it += 1
                 print("    Residual_" + str(it) + " =", nRes)
                 if nRes / nRes0 <= self.sol_tol: # success!

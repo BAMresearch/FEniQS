@@ -176,6 +176,9 @@ class FenicsElasticShell(FenicsProblem):
             except:
                 conv = False; _it = -10000
         if conv:
+            b = df.assemble(self.get_F_and_u()[0])
+            b[self.bcs_DR_dofs + self.bcs_DR_inhom_dofs] = 0.
+            self._record_residual_norm(b) # residual norm at free DOFs
             self._todo_after_convergence()
         return (_it, conv)
     

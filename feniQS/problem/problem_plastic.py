@@ -163,6 +163,7 @@ class FenicsPlastic(FenicsProblem, df.NonlinearProblem):
         self._correct_stress_and_Ct()
         # update the solver's residual
         self.assembler.assemble(b, x)
+        self._record_residual_norm(b)
 
     def J(self, A, x):
         # update the solver's tangent operator

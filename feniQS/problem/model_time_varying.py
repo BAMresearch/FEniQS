@@ -1,3 +1,4 @@
+from datetime import datetime
 from feniQS.general.parameters import *
 from feniQS.general.general import *
 from feniQS.problem.problem import *
@@ -79,6 +80,7 @@ class QuasiStaticModel:
     def _make_logger_and_path(self):
         make_path(self._path)
         self.logger = LoggerSetup(self._path + self._name + '.log')
+        self.logger.file.info("##### PRE-PROCESSING #####")
     
     def revise_BCs(self, remove=False, new_BCs=None, new_BCs_dofs=None, _as='hom', label=''):
         """
@@ -102,6 +104,38 @@ class QuasiStaticModel:
         except Exception as e:
             raise AttributeError(f"The model has no fenics object yet. Reconsider establish_model routine.\n{e}")
     
+    def _log_header(self):
+        lg = self.logger.file
+        lg.info("\n##### PROBLEM & SETTINGs #####")
+        lg.info(f"=== Quasi-static solve of '{self._name}' | Started at {datetime.now().strftime('%Y-%m-%d %H:%M:%S')} ===")
+        lg.info(f"Total DOFs = {self.fen.get_i_full().dim()} | Dirichlet DOFs: homogeneous = {len(self.fen.bcs_DR_dofs)}"
+                f", inhomogeneous = {len(self.fen.bcs_DR_inhom_dofs)}")
+        lg.info(f"MPI processes = {df.MPI.size(self.fen.mesh.mpi_comm())} | OMP_NUM_THREADS = {os.environ.get('OMP_NUM_THREADS')}"
+                f" | Available CPU cores = {os.cpu_count()}")
+        lg.info("\n##### SOLVE & POST-PROCESSING #####")
+
+    def _log_summary(self, ts):
+        """ Writes the summary of the time-stepping to the log file and to 'solve_summary.yaml'. """
+        s = ts.get_summary()
+        s['num_mpi_processes'] = df.MPI.size(self.fen.mesh.mpi_comm())
+        lg = self.logger.file
+        lg.info(f"\n##### SUMMARY ({'ABORTED' if s['aborted'] else 'completed'}) #####")
+        def _value_str(k, v): # for times in seconds (keys ending with '_s'), minutes and hours are added in parentheses when large
+            if not isinstance(v, float):
+                return f"{v}"
+            s_v = f"{v:.1f}" if v >= 1e3 else f"{v:.4g}"
+            if k.endswith('_s') and v >= 300.:
+                minutes = v / 60.
+                s_v += f" ({minutes:.1f} min = {minutes / 60.:.1f} h)" \
+                    if minutes >= 300. else f" ({minutes:.1f} min)"
+            return s_v
+        for k, v in s.items():
+            if k in ('aborted', 'num_mpi_processes'): # These two are excluded to avoid duplication
+                continue
+            lg.info(f"{k} = {_value_str(k, v)}")
+        yamlDump_pyObject_toDict(s, self._path + 'solve_summary.yaml')
+        return s
+
     def establish_model(self): # must be overwritten
         ### MESH ###
         ### MATERIAL ###
@@ -145,14 +179,21 @@ class QuasiStaticModel:
             self.pps += other_pps
             
             # define time-stepper
+            if isinstance(self.fen.solver, (df.LinearVariationalSolver, MyKrylovSolver)): # linear solvers
+                residual_title = "Linear solver's residual norm (abs) at free DOFs"
+            else: # nonlinear solvers
+                residual_title = "Nonlinear solver's residual norm (abs)"
             ts = TimeStepper(self.fen.solve, self.pps, \
                              time_adjusting_methods=self.prep_methods, time_adjusting_args=self.prep_args, \
                              logger=self.logger.file, solution_field=self.fen.get_F_and_u()[1], \
-                             increase_num_iter=increase_num_iter, increase_factor=increase_factor, _dt_min=dt_min, _dt_max=dt_max)
+                             increase_num_iter=increase_num_iter, increase_factor=increase_factor, _dt_min=dt_min, _dt_max=dt_max, \
+                             solve_info_function=getattr(self.fen, 'get_solve_info', None), residual_title=residual_title)
             # solve
             if dt==None:
                 dt = t_end / 50.
+            self._log_header()
             iterations = ts.adaptive(t_end=t_end, t_start=t_start, dt=dt, checkpoints=checkpoints)
+            self._log_summary(ts)
             if solve_options._plot:
                 fig = plt.figure()
                 plt.plot(ts.ts, iterations, marker='.')

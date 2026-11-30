@@ -80,7 +80,7 @@ class PostProcess:
                  , log_residual_vector=False, write_files=True):
         """
         log_residual_vector: If True, the residual vector at all free DOFs (excluding Dirichlet BCs) is written to the log at every time.
-            The residual norm at free DOFs is always logged, independent of this flag.
+            (The residual norms of the solver are logged per time step by the time-stepper.)
         """
         self.fen = fen
         self.reaction_dofs = reaction_dofs # for which, the reaction force (residual) will be calculated

@@ -1,3 +1,4 @@
+import time
 import numpy as np
 from dolfin import Function as df_Function
 from dolfin import info as df_info
@@ -15,8 +16,10 @@ pth_time_stepper = CollectPaths('./feniQS/problem/time_stepper.py')
 class TimeStepper:
     def __init__(self, solve_function, post_process_functions=None, time_adjusting_methods=[], time_adjusting_args={}, logger=None, \
                  solution_field=None, decrease_factor=0.5, increase_factor=1.5, increase_num_iter=5, \
-                     _dt_min=1.0e-6, _dt_max = 0.1):
+                 _dt_min=1.0e-6, _dt_max = 0.1, \
+                 solve_info_function=None, residual_title="Residual norm (abs)"):
         # Both "solve_function" and "post_process_function" must have "t" as an input argument
+        # solve_info_function: (optional) callable returning a dictionary {'residual_abs': ...} of the last solve
         self.solve = solve_function
         self.pps = post_process_functions            
         if self.pps is None:
@@ -31,8 +34,17 @@ class TimeStepper:
         self.time_adjusting_methods = time_adjusting_methods ## each method has two inputs: t, self.time_adjusting_args
         self.time_adjusting_args = time_adjusting_args
         self.logger = logger
+        self.solve_info_function = solve_info_function
+        self.residual_title = residual_title # title of the residual column in the log
         self.ts = None
-        
+        self.n_accepted = 0 # number of converged time steps
+        self.n_rejected = 0 # number of non-converged time steps
+        self.iterations_total = 0 # over converged time steps
+        self.time_solve_total = 0. # [s] over all (converged and non-converged) solves
+        self.time_post_process_total = 0. # [s] over all post-process calls
+        self.time_wall_total = 0. # [s] of the whole 'adaptive' call
+        self.aborted = False
+
         self.decrease_factor = decrease_factor
         self.increase_factor = increase_factor
         self.increase_num_iter = increase_num_iter
@@ -56,6 +68,29 @@ class TimeStepper:
             pp.close_files()
         return iterations
     
+    def _log(self, msg):
+        if self.logger is not None:
+            self.logger.info(msg)
+
+    def _step_info(self, n_step, t, dt, num_iter, converged, t_solve, t_elapsed):
+        info = self.solve_info_function() if self.solve_info_function is not None else {}
+        res = f"{info['residual_abs']:.3e}" if info.get('residual_abs') is not None else "-"
+        s = f"{n_step} | {t:.6g} | {dt:.6g} | {num_iter} | {res} | {t_solve:.3f} | {t_elapsed:.3f}"
+        if not converged:
+            s += " | Not converged"
+        return s
+
+    def get_summary(self):
+        n = self.n_accepted + self.n_rejected
+        return {'num_steps_converged': self.n_accepted,
+                'num_steps_not_converged': self.n_rejected,
+                'num_iterations_total': self.iterations_total,
+                'num_iterations_mean_per_converged_step': (self.iterations_total / self.n_accepted) if self.n_accepted > 0 else None,
+                'time_solve_total_s': self.time_solve_total,
+                'time_post_process_total_s': self.time_post_process_total,
+                'time_total_s': self.time_wall_total,
+                'aborted': self.aborted}
+
     def dt_max(self, dt):
         self._dt_max = dt
         return self
@@ -69,6 +104,7 @@ class TimeStepper:
         if dt is None:
             dt = self._dt_max
         
+        t_wall_0 = time.perf_counter()
         solution_backup = self.solution_field.vector().get_local() + 0.0
         t = t_start
 
@@ -77,10 +113,14 @@ class TimeStepper:
         # Checkpoints are reached exactly. So we add t_end to the checkpoints.
         if t_end not in checkpoints:
             checkpoints = np.append(np.array(checkpoints), t_end)
+        t_pp_0 = time.perf_counter()
         for pp in self.pps:
             pp.checkpoints = list(checkpoints) # define and assign the same checkpoints as an attribute of the corresponding post-processor
             pp(t, self.logger)
+        self.time_post_process_total += time.perf_counter() - t_pp_0
         checkpoints = CheckPoints(checkpoints, t_start, t_end)
+        self._log(f"Step | t (current time) | dt (time increment) | Num. of iterations | {self.residual_title} "
+                  "| Solve time of current step (seconds) | Total elapsed time (seconds)")
         
         dt0 = min(dt, self._dt_max)
         self.ts = []
@@ -98,16 +138,25 @@ class TimeStepper:
             for m in self.time_adjusting_methods:
                 m(t, **self.time_adjusting_args)
             
+            t_solve_0 = time.perf_counter()
             num_iter, converged = self.solve(t)
+            t_solve = time.perf_counter() - t_solve_0
+            self.time_solve_total += t_solve
             assert isinstance(converged, bool)
             assert type(num_iter) == int  # isinstance(False, int) is True...
+            self._log(self._step_info(self.n_accepted + self.n_rejected + 1, t, dt, num_iter, converged \
+                                      , t_solve, time.perf_counter() - t_wall_0))
 
             if converged:
+                self.n_accepted += 1
+                self.iterations_total += num_iter
                 progress.success(t, dt, num_iter)
                 solution_backup[:] = self.solution_field.vector().get_local()[:]
+                t_pp_0 = time.perf_counter()
                 for pp in self.pps:
                     pp(t, self.logger)
-                
+                self.time_post_process_total += time.perf_counter() - t_pp_0
+
                 # increase the time step for fast convergence
                 if dt == dt0 and num_iter < self.increase_num_iter and dt < self._dt_max:
                     dt0 *= self.increase_factor
@@ -118,6 +167,7 @@ class TimeStepper:
                 iterations.append(num_iter)
 
             else:
+                self.n_rejected += 1
                 progress.error(t, dt, num_iter)
 
                 self.solution_field.vector().set_local(solution_backup)
@@ -126,11 +176,16 @@ class TimeStepper:
                 dt0 *= self.decrease_factor
                 if not show_bar:
                     df_info("Reduce time step to dt = {}.".format(dt0))
+                self._log(f"Time step is reduced to dt = {dt0:.6g}")
                 if dt0 < self._dt_min:
                     df_info("Abort since dt({}) < _dt_min({})".format(dt0, self._dt_min))
+                    self._log(f"ABORTED at t = {t:.6g}: dt = {dt0:.6g} < dt_min = {self._dt_min:.6g}")
+                    self.aborted = True
+                    self.time_wall_total = time.perf_counter() - t_wall_0
                     return False
         for pp in self.pps:
             pp.close_files()
+        self.time_wall_total = time.perf_counter() - t_wall_0
         return iterations
     
 TERM_COLOR = {"red": "\033[31m", "green": "\033[32m"}

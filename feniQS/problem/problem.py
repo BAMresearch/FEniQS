@@ -216,7 +216,21 @@ class FenicsProblem():
             raise RuntimeError("A solver must be first set to the FEniCS problem (after setting BCs). Please do it by calling self.build_solver().")
         for l in self.time_varying_loadings:
             l.t = t
-        
+        self._res_norms = [] # residual norms recorded during this solve (the last one is the converged residual norm)
+
+    def _record_residual_norm(self, b):
+        self._res_norms.append(float(b.norm('l2')))
+
+    def get_solve_info(self):
+        """
+        Convergence info of the last solve: {'residual_abs': last residual norm}.
+        Empty dictionary, if no residual norms were recorded.
+        """
+        r = getattr(self, '_res_norms', [])
+        if len(r) == 0:
+            return {}
+        return {'residual_abs': r[-1]}
+
     def _todo_after_convergence(self, verify_free_residual=False):
         # IMPORTANT: This method MUST be called only if the convergence is met)
         self._assemble_K_t()
@@ -415,9 +429,12 @@ class FenicsElastic(FenicsProblem):
             except:
                 conv = False; _it = -10000
         if conv:
+            b = df.assemble(self.get_F_and_u()[0])
+            b[self.bcs_DR_dofs + self.bcs_DR_inhom_dofs] = 0.
+            self._record_residual_norm(b) # residual norm at free DOFs
             self._todo_after_convergence()
         return (_it, conv)
-    
+
     def get_i_full(self):
         return self.i_u
     
@@ -549,6 +566,7 @@ class FenicsGradientDamage(FenicsProblem, df.NonlinearProblem):
     def F(self, b, x): # Overwrite 'F' method of df.NonlinearProblem
         self.assembler.assemble(b, x)
         self._penalize_F(b)
+        self._record_residual_norm(b)
 
     def J(self, A, x): # Overwrite 'J' method of df.NonlinearProblem
         self.assembler.assemble(A)
