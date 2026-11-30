@@ -42,30 +42,7 @@ class QSModelPlasticity(QuasiStaticModel):
             write_to_xdmf(self.struct.mesh, xdmf_name=_n+'_mesh.xdmf', xdmf_path=self._path)
         
         ### MATERIAL ###
-        if self.pars.yield_surf['type'].lower()=='von-mises':
-            sig0 = self.pars.yield_surf['pars']['sig0']
-            hardening_isotropic_law = {
-                'law': self.pars.hardening_isotropic['law'],
-                'modulus': self.pars.hardening_isotropic['modulus'],
-                'sig_u': self.pars.hardening_isotropic['sig_u'],
-            }
-            yf = Yield_VM(sig0, constraint=self.pars.constraint
-                          , hardening_isotropic_law=hardening_isotropic_law)
-            if self.pars.hardening_isotropic['modulus'] == 0: ## perfect plasticity (No hardening)
-                mat = PlasticConsitutivePerfect(E=self.pars.E+self.pars.E_min \
-                                                , nu=self.pars.nu, constraint=self.pars.constraint, yf=yf)
-            else: ## Isotropic-hardenning plasticity
-                hhp = self.pars.hardening_isotropic['hypothesis']
-                if hhp.lower() == 'unit':
-                    ri = RateIndependentHistory() # p = 1, i.e.: kappa_dot = lamda_dot
-                elif hhp.lower() == 'plastic-work':
-                    ri = RateIndependentHistory_PlasticWork(yf) # kappa_dot = plastic work rate
-                else:
-                    raise ValueError(f"The provided isotropic hardening hypothesis '{hhp}' is not recognized/implemented.")
-                mat = PlasticConsitutiveRateIndependentHistory(E=self.pars.E+self.pars.E_min \
-                                                               , nu=self.pars.nu, constraint=self.pars.constraint, yf=yf, ri=ri)
-        else:
-            raise NotImplementedError(f"The plasticity model for the given yield surface type '{self.pars.yield_surf['type']}' is not implemented.")
+        mat = self._build_material_model(self.pars)
 
         ### PROBLEM ###
         self.fen = FenicsPlastic(mat, self.struct.mesh, fen_config=self.pars \
@@ -93,12 +70,72 @@ class QSModelPlasticity(QuasiStaticModel):
         
         self._commit_struct_to_model()
     
+    def _build_material_model(self, pars):
+        """
+        Builds the (NumPy-based) material model from the material-related parameters of 'pars'.
+        """
+        if pars.yield_surf['type'].lower()=='von-mises':
+            sig0 = pars.yield_surf['pars']['sig0']
+            hardening_isotropic_law = {
+                'law': pars.hardening_isotropic['law'],
+                'modulus': pars.hardening_isotropic['modulus'],
+                'sig_u': pars.hardening_isotropic['sig_u'],
+            }
+            yf = Yield_VM(sig0, constraint=pars.constraint
+                          , hardening_isotropic_law=hardening_isotropic_law)
+            if pars.hardening_isotropic['modulus'] == 0: ## perfect plasticity (No hardening)
+                mat = PlasticConsitutivePerfect(E=pars.E+pars.E_min \
+                                                , nu=pars.nu, constraint=pars.constraint, yf=yf)
+            else: ## Isotropic-hardenning plasticity
+                hhp = pars.hardening_isotropic['hypothesis']
+                if hhp.lower() == 'unit':
+                    ri = RateIndependentHistory() # p = 1, i.e.: kappa_dot = lamda_dot
+                elif hhp.lower() == 'plastic-work':
+                    ri = RateIndependentHistory_PlasticWork(yf) # kappa_dot = plastic work rate
+                else:
+                    raise ValueError(f"The provided isotropic hardening hypothesis '{hhp}' is not recognized/implemented.")
+                mat = PlasticConsitutiveRateIndependentHistory(E=pars.E+pars.E_min \
+                                                               , nu=pars.nu, constraint=pars.constraint, yf=yf, ri=ri)
+        else:
+            raise NotImplementedError(f"The plasticity model for the given yield surface type '{pars.yield_surf['type']}' is not implemented.")
+        return mat
+
+    def update_material_parameters(self, pars, reset_fields=True):
+        """
+        Updates the material parameters of the model (E, E_min, nu, yield_surf, hardening_isotropic) and rebuilds the material model.
+        NOTE: Only these material parameters are effective.
+            Any non-material-related parameters in 'pars' (e.g. mesh, element degrees, loading) is ignored.
+            Also, 'constraint' is checked, because it must not change w.r.t. the already-built problem.
+        pars: PlasticityPars (a full set of parameters) or a dictionary.
+            A dictionary is merged (also its nested dictionaries) into the current parameters;
+            e.g. {'E': 1200., 'yield_surf': {'pars': {'sig0': 11.}}}.
+        reset_fields: If True, the fields of the problem (displacement, plastic strain, history variables, ...)
+            are reset. If False, they are kept, while they still correspond to the previous material.
+        """
+        keys = ('E', 'E_min', 'nu', 'yield_surf', 'hardening_isotropic')
+        def _merge(base, new): # returns a merged copy of the dictionary 'base'
+            merged = dict(base)
+            for k, v in new.items():
+                merged[k] = _merge(base[k], v) if (isinstance(v, dict) and isinstance(base.get(k), dict)) else v
+            return merged
+        if isinstance(pars, dict):
+            new_pars = PlasticityPars(**_merge(self.pars.__dict__, pars))
+        else:
+            new_pars = pars
+        if new_pars.constraint != self.pars.constraint:
+            raise ValueError(f"The constraint of the model cannot be changed ('{self.pars.constraint}' to '{new_pars.constraint}').")
+        self.fen.mat = self._build_material_model(new_pars)
+        for k in keys:
+            self.pars.__dict__[k] = copy.deepcopy(new_pars.__dict__[k])
+        if reset_fields:
+            self.fen.reset_fields()
+
     def build_solver(self, solve_options):
         ### BUILD SOLVER ###
         tvls = list(self.time_varying_loadings.values()) # The order does not matter for adjusting 't' of time_varying_loadings
         self.fen.build_solver(solver_options=solve_options.solver_options, time_varying_loadings=tvls)
         self.solver_built = True
-        
+
     def set_pps(self, solve_options, DG_degree=0):
         self.pps = []
         reaction_dofs = self.get_reaction_dofs(reaction_places=solve_options.reaction_places)
