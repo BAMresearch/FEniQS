@@ -80,10 +80,23 @@ class QuasiStaticModel:
         make_path(self._path)
         self.logger = LoggerSetup(self._path + self._name + '.log')
     
-    def revise_BCs(self, remove=False, new_BCs=None, new_BCs_dofs=None, _as='hom'):
+    def revise_BCs(self, remove=False, new_BCs=None, new_BCs_dofs=None, _as='hom', label=''):
+        """
+        label: (optional) name of the revision (so far, only used in the warning message).
+        """
         try:
+            n_hom_0, n_inhom_0 = len(self.fen.bcs_DR_dofs), len(self.fen.bcs_DR_inhom_dofs)
             self.fen.revise_BCs(remove=remove, new_BCs=new_BCs, new_BCs_dofs=new_BCs_dofs, _as=_as)
-            _msg = "WARNING: The BCs of the model has been modified. Do consider rebuilding the solver given your desired solve_options."
+            n_hom, n_inhom = len(self.fen.bcs_DR_dofs), len(self.fen.bcs_DR_inhom_dofs)
+            _kind = 'homogeneous' if _as=='hom' else 'inhomogeneous'
+            _n_added = n_hom if _as=='hom' else n_inhom
+            if not remove:
+                _n_added -= n_hom_0 if _as=='hom' else n_inhom_0
+            _msg = (f"WARNING: The BCs of the model have been modified" + (f" ({label})" if label else "") + ": "
+                    + (f"removed all {n_hom_0 + n_inhom_0} Dirichlet DOFs; " if remove else "")
+                    + f"added {0 if new_BCs is None else len(new_BCs)} {_kind} BC(s) with {_n_added} DOFs. "
+                    + f"Total Dirichlet DOFs: {n_hom + n_inhom} (homogeneous: {n_hom}, inhomogeneous: {n_inhom}). "
+                    + "Do consider rebuilding the solver given your desired solve_options.")
             self.logger.console.warning(_msg)
             self.logger.file.warning(_msg)
         except Exception as e:
