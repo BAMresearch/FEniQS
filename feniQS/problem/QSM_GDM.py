@@ -111,8 +111,10 @@ class QSModelGDM(QuasiStaticModel):
         bcs_hom_dofs = [bc['bc_dofs'] for bc in bcs_hom.values()]
         bcs_inhom_bcs = [bc['bc'] for bc in bcs_inhom.values()]
         bcs_inhom_dofs = [bc['bc_dofs'] for bc in bcs_inhom.values()]
-        self.revise_BCs(remove=True, new_BCs=bcs_hom_bcs, new_BCs_dofs=bcs_hom_dofs, _as='hom')
-        self.revise_BCs(remove=False, new_BCs=bcs_inhom_bcs, new_BCs_dofs=bcs_inhom_dofs, _as='inhom')
+        self.revise_BCs(remove=True, new_BCs=bcs_hom_bcs, new_BCs_dofs=bcs_hom_dofs,
+                        _as='hom', label='&'.join(bcs_hom.keys()))
+        self.revise_BCs(remove=False, new_BCs=bcs_inhom_bcs, new_BCs_dofs=bcs_inhom_dofs,
+                        _as='inhom', label='&'.join(bcs_inhom.keys()))
         
         penalty_features = self.struct.get_penalty_features(self.fen.get_iu())
         if len(penalty_features)>0:
@@ -204,7 +206,8 @@ class QSModelGDM(QuasiStaticModel):
         many_bc = ManyBCs(V=i_full, v_bc=i_u, points=Ps_free, sub_ids=[0])
         initiated_bcs = [many_bc.bc]
         bcs_assigner = many_bc.assign
-        model_solved.revise_BCs(remove=False, new_BCs=initiated_bcs, _as='inhom')
+        model_solved.revise_BCs(remove=False, new_BCs=initiated_bcs,
+                                _as='inhom', label='ManyBCs at free points')
         evolver = ValuesEvolverInTime(bcs_assigner, Us_free, solve_options.checkpoints)
         model_solved.prep_methods = [evolver]
 
