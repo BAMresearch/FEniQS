@@ -145,8 +145,9 @@ class FenicsPlastic(FenicsProblem, df.NonlinearProblem):
         
         # Define and initiate tangent operator (elasto-plastic stiffness matrix)
         self.Ct = df.Function(i_tensor, name="Tangent operator")
-        self.Ct_num = np.tile(self.mat.D.flatten(), self.ngauss).reshape((self.ngauss, self.mat.ss_dim**2)) # initial value is the elastic stiffness at all Gauss-points
-        self.Ct.vector().set_local(self.Ct_num.flatten()) # assign the helper "Ct_num" to "Ct"
+        # self.Ct_num = np.tile(self.mat.D.flatten(), self.ngauss).reshape((self.ngauss, self.mat.ss_dim**2)) # Elastic stiffness at all Gauss-points
+        self.Ct_num = np.zeros((self.ngauss, self.mat.ss_dim**2)) # Initial value here is not important, since it will be updated in self._correct_stress_and_Ct() before being used.
+        self.Ct.vector().set_local(self.Ct_num.flatten()) # A helper to "Ct" (See self._correct_stress_and_Ct)
     
     def build_solver(self, solver_options=None, time_varying_loadings=[]):
         FenicsProblem.build_solver(self, time_varying_loadings)
@@ -219,5 +220,16 @@ class FenicsPlastic(FenicsProblem, df.NonlinearProblem):
         return self.i_u
     
     def reset_fields(self, u0=0.0):
-        # u0 can be a vector of the same length as self.u_u
-        self.u_u.vector()[:] = u0
+        """
+        Resets the displacement and all history/stress/strain fields to the initial (virgin) state.
+            u0: must be zero, since a nonzero displacement is ill-defined here, because then the corresponding
+            stress, strain, plastic strain and history variables would become undetermined given only the displacement field.
+        """
+        if np.any(np.asarray(u0) != 0.):
+            raise ValueError("Resetting the plasticity model to a nonzero displacement is ill-defined, because it would be "
+                             "unclear what the corresponding stress, strain, plastic strain and history fields should be.")
+        for f in (self.u_u, self.eps_p, self.kappa, self.sig, self.eps):
+            f.vector()[:] = 0.
+        self.kappa1[:] = 0.
+        self.d_eps_p_num[:] = 0.
+        self.sig_num[:] = 0.
