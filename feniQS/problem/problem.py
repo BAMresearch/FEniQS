@@ -238,7 +238,8 @@ class FenicsProblem():
             # Check if the residual at free DOFs is close to zero (according to the absolute tolerance of the solver)
             res_abs_threshold = 1e-8 # an acceptable threshold
             all_bcs_dofs = self.bcs_DR_dofs + self.bcs_DR_inhom_dofs
-            free_dofs = [i for i in range(self.get_i_full().dim()) if i not in all_bcs_dofs]
+            all_bcs_dofs_set = set(all_bcs_dofs) # Using set is faster for membership checking
+            free_dofs = [i for i in range(self.get_i_full().dim()) if i not in all_bcs_dofs_set]
             res_free = df.assemble(self.get_F_and_u()[0]).get_local()[free_dofs]
             err = np.linalg.norm(res_free)
             if err > res_abs_threshold:
@@ -751,8 +752,8 @@ class GDM_DOFs:
         self.fen = fen
         self.u = self.fen.i_mix.sub(0).dofmap().dofs()
         self.e = self.fen.i_mix.sub(1).dofmap().dofs()
-        DR = self.fen.bcs_DR_dofs + self.fen.bcs_DR_inhom_dofs
-        self.free = [i for i in self.fen.i_mix.dofmap().dofs() if i not in DR]    
+        DR = set(self.fen.bcs_DR_dofs + self.fen.bcs_DR_inhom_dofs) # Using set is faster for membership checking
+        self.free = [i for i in self.fen.i_mix.dofmap().dofs() if i not in DR]
         
         self.fix = []
         self.impose = []
