@@ -191,10 +191,12 @@ class FenicsPlastic(FenicsProblem, df.NonlinearProblem):
         eps = self.eps.vector().get_local().reshape((-1, self.mat.ss_dim))
         eps_p = self.eps_p.vector().get_local().reshape((-1, self.mat.ss_dim))
         
+        kappa = self.kappa.vector().get_local() # Over all Gauss-points (at last global NR iteration)
+        sig_tr = (eps - eps_p) @ np.atleast_2d(self.mat.D).T # trial stresses of all Gauss-points (D is 1D for UNIAXIAL)
+
         # perform return-mapping (if needed) per individual Gauss-points
         for i in range(self.ngauss):
-            sig_tr_i = np.atleast_1d(self.mat.D @ (eps[i] - eps_p[i]))
-            sig_cr, Ct, k, d_eps_p = self.mat.correct_stress(sig_tr=sig_tr_i, k0=self.kappa.vector()[i])
+            sig_cr, Ct, k, d_eps_p = self.mat.correct_stress(sig_tr=sig_tr[i], k0=kappa[i])
             # assignments:
             self.kappa1[i] = k # update history variable(s)
             self.sig_num[i] = sig_cr
