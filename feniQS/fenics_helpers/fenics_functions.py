@@ -597,11 +597,13 @@ def compute_residual(F, bcs_dofs, reaction_dofs=[], logger=None, u_sol=None, u_F
                 f_space = u_F.function_space()
                 u_sol = create_fenics_function(u_sol, f_space)
             u_F.assign(u_sol)
-    res = list(df.assemble(F).get_local())
+    res = df.assemble(F).get_local()
     reaction_forces_groups = []
     for r_dofs in reaction_dofs: # reaction_dofs is potentially a list of lists of DOFs
         reaction_forces_groups.append( [res[i] for i in r_dofs] )
-    res = [r for i, r in enumerate(res) if i not in bcs_dofs]
+    free_mask = np.ones(len(res), dtype=bool)
+    free_mask[np.asarray(bcs_dofs, dtype=int)] = False
+    res = res[free_mask]
     b_norm = np.linalg.norm(res)
     if logger is not None and write_residual_vector:
         t_str = '' if t is None else f"t = {float(t):.6g} | "
