@@ -516,8 +516,7 @@ def whoami(): # return the name of current method
     return sys._getframe(1).f_code.co_name
     
 def make_path(path):
-    if not os.path.exists(path):
-        os.makedirs(path)
+    os.makedirs(path, exist_ok=True) # (safe if concurrent processes create it at the same time)
 
 def clean_directory(directory):
     """

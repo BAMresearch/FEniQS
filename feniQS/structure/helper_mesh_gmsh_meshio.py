@@ -255,15 +255,13 @@ def get_meshQualityMetrics_triangular(mesh_file=None, points=None, cells=None \
     if _path_yaml is not None:
         import os, yaml
         from feniQS.general.yaml_functions import yamlDump_array
-        if not os.path.exists(_path_yaml):
-            os.mkdir(_path_yaml)
+        os.makedirs(_path_yaml, exist_ok=True)
         for k, q in qualities.items():
             yamlDump_array(np.array(q), f"{_path_yaml}{_name_yaml}_{k}.yaml")
     if _path_plots is not None:
         import os
         import matplotlib.pyplot as plt
-        if not os.path.exists(_path_plots):
-            os.mkdir(_path_plots)
+        os.makedirs(_path_plots, exist_ok=True)
         for k in ['aspect_ratio', 'min_angle', 'area']:
             aa = k.replace('_', ' ')
             plt.figure()
@@ -614,8 +612,7 @@ def get_xdmf_mesh_by_meshio(ff_mesh, geo_dim, path_xdmf=None, _msg=True):
         if path_xdmf is None:
             path_xdmf = os.path.dirname(ff_mesh) + '/'
         else:
-            if not os.path.exists(path_xdmf):
-                os.makedirs(path_xdmf)
+            os.makedirs(path_xdmf, exist_ok=True)
         file_mesh_xdmf = path_xdmf + fn + '.xdmf'
         ## Convert the mesh
         meshio_mesh_ = meshio.read(ff_mesh) # Has allways points in x-y-z coordinates.

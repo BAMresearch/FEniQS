@@ -259,11 +259,9 @@ class SimulationsTracer():
                     (in case of several ones, one could put them in a list or dictionary)
         """
         self.root = root
-        if not os.path.exists(self.root):
-            os.makedirs(self.root)
+        os.makedirs(self.root, exist_ok=True)
         self.root_results = root + outputs_subdir + '/'
-        if not os.path.exists(self.root_results):
-            os.makedirs(self.root_results)
+        os.makedirs(self.root_results, exist_ok=True)
         
         if results_writer is None:
             print(f"\n--- SimulationsTracer - WARNING ---\n\tNo results_writer is specified (simulation results will not be written).")

@@ -80,8 +80,7 @@ def run_pydoit_task(tasks, basename
             if dep_file is not None:
                 import os
                 _path = os.path.dirname(dep_file)
-                if not os.path.exists(_path):
-                    os.makedirs(_path)
+                os.makedirs(_path, exist_ok=True) # (concurrent processes may create it at the same time)
                 conf['dep_file'] = dep_file
             return conf
         def load_tasks(self, cmd, pos_args):
@@ -128,8 +127,7 @@ def forget_pydoit_task(tasks, basename
             if dep_file is not None:
                 import os
                 _path = os.path.dirname(dep_file)
-                if not os.path.exists(_path):
-                    os.makedirs(_path)
+                os.makedirs(_path, exist_ok=True) # (concurrent processes may create it at the same time)
                 conf['dep_file'] = dep_file
             return conf
         def load_tasks(self, cmd, pos_args):
