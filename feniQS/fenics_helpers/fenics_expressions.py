@@ -201,8 +201,7 @@ def plot_expression_of_t(expr, t0, t_end, ts=None, _res=1000, lab_x='t', lab_y='
     plt.yticks(fontsize=sz)
     if _save:
         import os
-        if not os.path.exists(_path):
-            os.makedirs(_path)
+        os.makedirs(_path, exist_ok=True)
         plt.savefig(_path + _name + _format, bbox_inches='tight', dpi=300)
     if _show_plot:
         plt.show()
