@@ -201,21 +201,21 @@ class ParsBase:
         
         if hp in identifier_dict.keys():
             _id = identifier_dict[hp]
-            _msg = f"The parameter set are/is already created and stored in:"
+            _msg = f"\tPARAMETERs ({', '.join(pars_names)}): The parameter set is already created and stored in:"
             pp, nns = get_path_and_names(_id)
             for nn in nns:
-                _msg += f"\n\t- '{pp}{nn}.yaml'"
-            print(f"{_msg} .")
+                _msg += f"\n\t\t- '{pp}{nn}.yaml'"
+            print(f"{_msg}.")
         else:
             _id = 0 if len(identifier_dict)==0 else max(identifier_dict.values()) + 1
             identifier_dict.update({hp: _id})
             pp, nns = get_path_and_names(_id)
             for ni, nn in enumerate(nns):
                 pars_list[ni].yamlDump_toDict(_path=pp, _name=nn)
-            _msg = f"\nA new (unique) set of parameters are/is stored in:"
+            _msg = f"\tPARAMETERs ({', '.join(pars_names)}): A new (unique) set of parameters is stored in:"
             for nn in nns:
-                _msg += f"\n\t- '{pp}{nn}.yaml'"
-            print(f"{_msg} .")
+                _msg += f"\n\t\t- '{pp}{nn}.yaml'"
+            print(f"{_msg}.")
         pth = root if len(subdir)==0 else f"{root}{subdir}_{_id}/" # storage path of set of parameters
         return _id, pth
 
