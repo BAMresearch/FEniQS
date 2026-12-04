@@ -94,11 +94,14 @@ class QuasiStaticModel:
             _n_added = n_hom if _as=='hom' else n_inhom
             if not remove:
                 _n_added -= n_hom_0 if _as=='hom' else n_inhom_0
-            _msg = (f"WARNING: The BCs of the model have been modified" + (f" ({label})" if label else "") + ": "
-                    + (f"removed all {n_hom_0 + n_inhom_0} Dirichlet DOFs; " if remove else "")
+            _msg = (f"The BCs of the model have been modified" + (f" ({label})" if label else "") + ": "
+                    + (f"removed {n_hom_0 + n_inhom_0} Dirichlet DOFs and " if remove else "")
                     + f"added {0 if new_BCs is None else len(new_BCs)} {_kind} BC(s) with {_n_added} DOFs. "
                     + f"Total Dirichlet DOFs: {n_hom + n_inhom} (homogeneous: {n_hom}, inhomogeneous: {n_inhom}). "
-                    + "Do consider rebuilding the solver given your desired solve_options.")
+                    + "Consider rebuilding the solver with desired solve_options.")
+            import textwrap
+            _msg = "\tWARNING (revise_BCs):\n" \
+                + textwrap.fill(_msg, width=100, initial_indent="\t", subsequent_indent="\t") # indented (also the wrapped lines)
             self.logger.console.warning(_msg)
             self.logger.file.warning(_msg)
         except Exception as e:
