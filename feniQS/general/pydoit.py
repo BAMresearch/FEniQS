@@ -62,10 +62,12 @@ def _adjust_task_(task):
 
 def run_pydoit_task(tasks, basename
                     , verbosity=2, reset_dep=False
-                    , dep_file=None):
+                    , dep_file=None, continue_on_failure=False):
     """
     Source:
         https://pydoit.org/extending.html#example-pre-defined-task
+    continue_on_failure: if True, a failed task does not stop the other tasks (pydoit's option 'continue').
+    Returns the exit code of pydoit (0 if no task has failed).
     """
     if not isinstance(tasks, list):
         tasks = [tasks]
@@ -93,11 +95,10 @@ def run_pydoit_task(tasks, basename
                     task_list.append(dict_to_task(td))
             return task_list
     doit_instance = DoitMain(MyLoader())
+    run_args = ['run', '--continue'] if continue_on_failure else ['run']
     if reset_dep:
         doit_instance.run(['reset-dep'])
-        doit_instance.run(['run'])
-    else:
-        doit_instance.run(['run'])
+    return doit_instance.run(run_args)
 
 def forget_pydoit_task(tasks, basename
                      , verbosity=2
