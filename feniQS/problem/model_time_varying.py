@@ -113,6 +113,7 @@ class QuasiStaticModel:
         lg.info(f"=== Quasi-static solve of '{self._name}' | Started at {datetime.now().strftime('%Y-%m-%d %H:%M:%S')} ===")
         lg.info(f"Total DOFs = {self.fen.get_i_full().dim()} | Dirichlet DOFs: homogeneous = {len(self.fen.bcs_DR_dofs)}"
                 f", inhomogeneous = {len(self.fen.bcs_DR_inhom_dofs)}")
+        lg.info(f"Peak RAM of this process so far (the built model) = {get_peak_ram_gb():.2f} GB")
         lg.info(f"MPI processes = {df.MPI.size(self.fen.mesh.mpi_comm())} | OMP_NUM_THREADS = {os.environ.get('OMP_NUM_THREADS')}"
                 f" | Available CPU cores = {os.cpu_count()}")
         lg.info("\n##### SOLVE & POST-PROCESSING #####")

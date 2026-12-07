@@ -10,7 +10,7 @@ This script is taken from:
 , and partly adjusted to other classes/methods of this project.
 """
 
-from feniQS.general.general import CollectPaths # only this is needed
+from feniQS.general.general import CollectPaths, get_peak_ram_gb # only these are needed
 pth_time_stepper = CollectPaths('./feniQS/problem/time_stepper.py')
 
 class TimeStepper:
@@ -75,7 +75,7 @@ class TimeStepper:
     def _step_info(self, n_step, t, dt, num_iter, converged, t_solve, t_elapsed):
         info = self.solve_info_function() if self.solve_info_function is not None else {}
         res = f"{info['residual_abs']:.3e}" if info.get('residual_abs') is not None else "-"
-        s = f"{n_step} | {t:.6g} | {dt:.6g} | {num_iter} | {res} | {t_solve:.3f} | {t_elapsed:.3f}"
+        s = f"{n_step} | {t:.6g} | {dt:.6g} | {num_iter} | {res} | {t_solve:.3f} | {t_elapsed:.3f} | {get_peak_ram_gb():.2f}"
         if not converged:
             s += " | Not converged"
         return s
@@ -89,6 +89,7 @@ class TimeStepper:
                 'time_solve_total_s': self.time_solve_total,
                 'time_post_process_total_s': self.time_post_process_total,
                 'time_total_s': self.time_wall_total,
+                'peak_ram_gb': get_peak_ram_gb(),
                 'aborted': self.aborted}
 
     def dt_max(self, dt):
@@ -120,7 +121,7 @@ class TimeStepper:
         self.time_post_process_total += time.perf_counter() - t_pp_0
         checkpoints = CheckPoints(checkpoints, t_start, t_end)
         self._log(f"Step | t (current time) | dt (time increment) | Num. of iterations | {self.residual_title} "
-                  "| Solve time of current step (seconds) | Total elapsed time (seconds)")
+                  "| Solve time of current step (seconds) | Total elapsed time (seconds) | Peak RAM so far (GB)")
         
         dt0 = min(dt, self._dt_max)
         self.ts = []

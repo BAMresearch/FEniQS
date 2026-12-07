@@ -511,6 +511,19 @@ class LoggerSetup:
         fh.setLevel(logging.DEBUG)
         self.file.addHandler(fh)
 
+def get_peak_ram_gb():
+    """
+    Get the peak RAM (resident memory in GB, so far) occupied by the process in which this function is called.
+    It also includes the memory allocated by C++/PETSc.
+    It is NaN if it is not available (e.g. on Windows).
+    """
+    try:
+        import resource, sys
+        peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss # (in bytes on macOS, in kB on Linux)
+        return peak / (1024.**3 if sys.platform == 'darwin' else 1024.**2)
+    except Exception:
+        return float('nan')
+
 def whoami(): # return the name of current method
     import sys
     return sys._getframe(1).f_code.co_name
