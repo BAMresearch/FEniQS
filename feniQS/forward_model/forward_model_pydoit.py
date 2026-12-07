@@ -1,3 +1,27 @@
+"""
+TERMINOLOGY of IDs (all integers used throughout this script):
+    ID in [0, 1, 2, ...]:
+        The identifier of a run, i.e. of one set of simulation inputs (theta), within a base ('from_base_<base_ID>').
+        It also names the folders of the run.
+        An ID is unique only within its base.
+        The 'base_ID' is the identifier of a base, i.e. of the stored 'base_inputs', which define the forward model used in all runs.
+    partition ('p') in [0, NUM_PYDOIT_PARTITIONS-1]:
+        The identifier of a group of IDs, which share one pydoit database (partition = ID % NUM_PYDOIT_PARTITIONS).
+        It only serves for managing the pydoit files and the workflow (up-to-dateness of the runs).
+    rank in [0, n_workers-1]:
+        The identifier of a parallel worker (a process) within a round
+        , where a round is one call of 'run_ids' (one launch of the workers to run a set of IDs).
+        Each partition 'p' of IDs - and all its runs - is handled by the rank: p % n_workers.
+        So, n_workers larger than NUM_PYDOIT_PARTITIONS is neither effective nor harmful
+        , as the surplus ranks get no IDs (no process is started for them).
+        The workers started by 'run_ids' are pinned to cores (on Linux), where the lowest core is taken last.
+        The number of ranks may be larger than the number of cores, although this is not optimal (the workers then share cores).
+    core:
+        The identifier of a CPU unit of the machine, as numbered by the operating system (with hyperthreading, a logical CPU).
+    master (not an identifier):
+        The main process, which calls 'run_ids' (or 'run_batch'), allocates the IDs, and starts the workers.
+        It only waits for the workers to finish, unless there is only one rank, which is then run by the master itself.
+"""
 import os
 import time
 import shutil
@@ -29,7 +53,7 @@ class ForwardModelPydoit:
           have different values of theta (the fw object is updated for every run in a soft manner).
         - So, the base fw (used in all runs) is built once (per process) according to the inputs given as 'base_inputs'.
         - These 'base_inputs' are stored (as yaml files) in a folder of their own (under '<root>/BASE/'), with a unique ID, too.
-        - Therefore, the ID of any run is assigned according to its 'theta' within a corresponding folder of the given 'base_inputs' ('from_base_<ID_base>').
+        - Therefore, the ID of any run is assigned according to its 'theta' within a corresponding folder of the given 'base_inputs' ('from_base_<base_ID>').
         
         IMPORTANT: Up-to-dateness is judged ONLY by the stored 'theta' and 'base_inputs' (plus 'extra_file_dep'),
         and NOT by the parameters of the underlying QS model.
@@ -45,14 +69,14 @@ class ForwardModelPydoit:
             1. The master employs the 'base_inputs' and the given instances of 'theta' to allocate the IDs of
                all these instances (essentially the batches) with 'allocate_batch'.
                The IDs are therefore allocated ONLY by one master process, so that no ID is given twice.
-            2. 'run_ids(IDs, n_cores)' starts 'n_cores' separate processes (workers), each with its own rank (0 to n_cores-1).
+            2. 'run_ids(IDs, n_workers)' starts 'n_workers' separate processes (workers), each with its own rank (0 to n_workers-1).
                In each process, a worker first constructs this object with 'base_ID' of the stored base_inputs.
                This guarantees that the base fw object is identical for all runs and all processes.
                Then the worker runs its subset of the IDs (see 'shard_ids' for the deterministic assignment of IDs to ranks).
                A worker never allocates any ID, as all IDs are allocated by the master (in 1).
                The master only waits for all workers to finish (it builds no fw itself), and raises an error if any worker has failed.
-            ('run_batch(thetas, n_cores)' does 1 and 2 together. With n_cores=1 (default), everything runs in this process.)
-            NOTE for n_cores>1: The workers are started by the 'spawn' method of 'multiprocessing', which requires that:
+            ('run_batch(thetas, n_workers)' does 1 and 2 together. With n_workers=1 (default), everything runs in this process.)
+            NOTE for n_workers>1: The workers are started by the 'spawn' method of 'multiprocessing', which requires that:
                 - 'base_fw_builder_callable' and 'run_callable' are importable (functions defined at the module level, not lambda or local functions).
                 - The script, which calls it, is protected by: if __name__ == "__main__": ... (otherwise, each worker would run the script again).
             Alternatively, workers can be started by any external launcher (e.g. MPI or SLURM) with their own ranks,
@@ -60,11 +84,11 @@ class ForwardModelPydoit:
 
         PARTITIONS:
             Every ID belongs to one of NUM_PYDOIT_PARTITIONS partitions, whose ID is (ID % NUM_PYDOIT_PARTITIONS)
-            , and each partition has its own pydoit database ('<root>/doit/from_base_<ID_base>/partition_<k>.db').
+            , and each partition has its own pydoit database ('<root>/doit/from_base_<base_ID>/partition_<k>.db').
             So, the database file of each ID is determined by the ID only (not by the process/rank).
             A "round" is one launch of a group of workers (with a given number of workers/ranks, n_workers)
             to run a set of IDs, until all of them have finished.
-            In each round, a partition is handled by exactly one worker/rank, so that no database is written by two processes/tranks.
+            In each round, a partition is handled by exactly one worker/rank, so that no database is written by two processes/ranks.
             Each worker's rank, which handles an ID, is: (ID % NUM_PYDOIT_PARTITIONS) % n_workers (see 'shard_ids').
             It can differ in every round with a different number of workers, so the same ID may be handled by a different rank when the number of workers alters.
             However, the up-to-dateness of an ID is always tracked in the same database file, which depends only on the ID (its partition),
@@ -79,9 +103,9 @@ class ForwardModelPydoit:
         PROFILING:
             This class also keeps the profiling of every run in its 'status.yaml' (rank, start time, build time of the fw (if it was built), and run time).
             These features are never changed by later (skipped) rounds.
-            Here, a round means any call of 'run_ids' (also in Mode I or with n_cores=1, where there is only one rank).
+            Here, a round means any call of 'run_ids' (also in Mode I or with n_workers=1, where there is only one rank).
             Every round that executes at least one run writes its own summary:
-            '<root>/PROFILING/from_base_<ID_base>/round_<k>_summary.yaml' (k = 0, 1, ...)
+            '<root>/PROFILING/from_base_<base_ID>/round_<k>_summary.yaml' (k = 0, 1, ...)
             , with the wall time, the speedup, the load balance, and the following per rank information:
                 the assigned/executed/skipped IDs, the build time of the fw and the sum of run times.
             The speedup is the sum of the run times of all runs (over all ranks) divided by the wall time of the entire round.
@@ -96,12 +120,12 @@ class ForwardModelPydoit:
         root:
             The root folder of everything, including:
             - all bases ('<root>/BASE/'),
-            - inputs of runs ('<root>/INPUTs/from_base_<ID_base>/<name>_<ID>/'),
-            - runs ('<root>/OUTPUTs/from_base_<ID_base>/<name>_<ID>/'),
-            - and pydoit databases ('<root>/doit/from_base_<ID_base>/partition_<k>.db', see PARTITIONS).
+            - inputs of runs ('<root>/INPUTs/from_base_<base_ID>/<name>_<ID>/'),
+            - runs ('<root>/OUTPUTs/from_base_<base_ID>/<name>_<ID>/'),
+            - and pydoit databases ('<root>/doit/from_base_<base_ID>/partition_<k>.db', see PARTITIONS).
         name:
             The name of the forward model.
-            The folder of each run with an ID becomes '<root>/OUTPUTs/from_base_<ID_base>/<name>_<ID>/' (created before the run).
+            The folder of each run with an ID becomes '<root>/OUTPUTs/from_base_<base_ID>/<name>_<ID>/' (created before the run).
         base_inputs OR base_ID:
             Exactly one of 'base_inputs' and 'base_ID' must be given.
             The base_inputs is altogether used to define/build the base fw object used in all runs, which is a dictionary:
@@ -112,7 +136,7 @@ class ForwardModelPydoit:
         base_fw_builder_callable:
             A callable (root_path, base_inputs) -> forward model (any object that 'run_callable' can run)
             The 'root_path' is the folder, where the fw is built.
-            It will be set to '<root>/OUTPUTs/from_base_<ID_base>/base_forward_model/built_in_core_<rank>/' (see 'rank')
+            It will be set to '<root>/OUTPUTs/from_base_<base_ID>/base_forward_model/built_in_rank_<rank>/' (see 'rank')
             , so that no two processes of a round build in the same folder (which would possibly cause conflicts).
             The 'base_inputs' is determined from the given base_inputs (provided in the constructor of this class).
             The forward model is built lazily (only if needed) and once per process (see 'fw'), and is reused for all runs of each process.
@@ -132,8 +156,8 @@ class ForwardModelPydoit:
             This recovers lost databases without repeating completed runs, but never use it after changing any input.
         rank:
             The rank of this process (default is 0).
-            Each core (process) builds its forward model in a separate folder whose name is set by its rank as:
-            'built_in_core_<rank>' (see 'base_fw_builder_callable'). These folders are reused by later rounds, consistently.
+            Each rank (worker) builds its forward model in a separate folder whose name is set by its rank as:
+            'built_in_rank_<rank>' (see 'base_fw_builder_callable'). These folders are reused by later rounds, consistently.
         """
         if (base_inputs is None) == (base_ID is None):
             raise ValueError("Give exactly one of 'base_inputs' (to store the base, as the master) and 'base_ID' (to use a stored base, as a worker).")
@@ -199,7 +223,7 @@ class ForwardModelPydoit:
     def get_fw(self):
         if self._fw is None:
             t0 = time.perf_counter()
-            root_path = f"{self.root_outputs_of_base}base_forward_model/built_in_core_{self.rank}/"
+            root_path = f"{self.root_outputs_of_base}base_forward_model/built_in_rank_{self.rank}/"
             self._fw = self.base_fw_builder_callable(root_path=root_path, base_inputs=self.base_inputs())
             self._build_time_s += time.perf_counter() - t0
         return self._fw
@@ -237,7 +261,7 @@ class ForwardModelPydoit:
         return [ID for ID in dict.fromkeys(IDs) if ForwardModelPydoit.partition_of(ID) % n_workers == rank]
 
     def _dump_status(self, ID, theta, status, message, computation_time_s, build_time_s, started_at):
-        d = {'run_id': ID, 'theta': [float(t) for t in theta], 'status': status, 'message': message
+        d = {'ID': ID, 'theta': [float(t) for t in theta], 'status': status, 'message': message
              , 'computation_time_s': computation_time_s, 'build_time_s': build_time_s
              , 'rank': self.rank, 'started_at': started_at}
         file_name = self.run_dir(ID) + STATUS_FILE
@@ -264,21 +288,21 @@ class ForwardModelPydoit:
         self._executed.append({'ID': int(ID), 'run_time_s': computation_time_s})
         return True # (the task itself is successful, even if the status of the run is not 'ok'; it is not repeated)
 
-    def run_ids(self, IDs, n_cores=1):
+    def run_ids(self, IDs, n_workers=1):
         """
         Runs the (unique) IDs as pydoit tasks (up-to-date ones are skipped).
-        n_cores=1: in this process, one partition after the other (each with its own database).
-        n_cores>1: in n_cores separate processes (workers), where the rank r of a worker runs 'shard_ids(IDs, r, n_cores)' (see MODE II).
+        n_workers=1: in this process, one partition after the other (each with its own database).
+        n_workers>1: in n_workers separate processes (workers), where the rank r of a worker runs 'shard_ids(IDs, r, n_workers)' (see MODE II).
             This call returns when all workers have finished, and raises a RuntimeError if any of them has failed.
         Whatever the number of processes, a RuntimeError is also raised if any of the IDs is not completed (has no 'status.yaml')
         , e.g. since the build of the fw has failed.
         A failed task does not stop the other IDs (continue_on_failure=True in using run_pydoit_task).
         Thus, requesting the same IDs again (after fixing the cause) skips the completed runs, and only runs the others.
         """
-        if not (isinstance(n_cores, (int, np.integer)) and n_cores >= 1):
-            raise ValueError(f"'n_cores' must be a positive integer. Got {n_cores}.")
+        if not (isinstance(n_workers, (int, np.integer)) and n_workers >= 1):
+            raise ValueError(f"'n_workers' must be a positive integer. Got {n_workers}.")
         IDs = list(dict.fromkeys(IDs))
-        shards = {rank: self.shard_ids(IDs, rank, n_cores) for rank in range(n_cores)} if n_cores > 1 else {self.rank: IDs}
+        shards = {rank: self.shard_ids(IDs, rank, n_workers) for rank in range(n_workers)} if n_workers > 1 else {self.rank: IDs}
         shards = {rank: s for rank, s in shards.items() if len(s) > 0} # (no process for a rank without any ID)
         t_round = time.perf_counter()
         if len(shards) <= 1:
@@ -294,8 +318,20 @@ class ForwardModelPydoit:
         os.makedirs(rank_dir, exist_ok=True)
         workers = [ctx.Process(target=_worker_main, args=(self._init_kwargs, rank, shards[rank], rank_dir)) for rank in ranks]
         try:
-            for w in workers:
+            # First we get the cores that this process is allowed to use (e.g. restricted by 'taskset')
+            allowed = sorted(os.sched_getaffinity(0)) if hasattr(os, 'sched_getaffinity') else None # None if pinning is not available (not on Linux)
+            # The order of taking the cores: the lowest core (core 0 normally) comes last, so it is used only if all cores are demanded
+            order = allowed[1:] + allowed[:1] if allowed else None
+            for rank, w in zip(ranks, workers):
+                if order:
+                    # Restrict the master (its calling thread) to the core of this rank, just before starting the worker.
+                    # A new process starts with the same allowed cores as its creator, so the worker, with all its threads, stays on this core.
+                    os.sched_setaffinity(0, {order[rank % len(order)]})
+                    # Effectively, the number of ranks (workers) can be larger than the number of cores, but the workers are then time-shared on the cores (which is not optimal).
                 w.start()
+            if order:
+                # give the master its cores back
+                os.sched_setaffinity(0, set(allowed))
             for w in workers:
                 w.join()
         finally:
@@ -313,7 +349,7 @@ class ForwardModelPydoit:
                 info['failed'] = True
             infos.append(info)
         shutil.rmtree(rank_dir, ignore_errors=True)
-        self._write_round_summary(n_cores, IDs, infos, time.perf_counter() - t_round)
+        self._write_round_summary(n_workers, IDs, infos, time.perf_counter() - t_round)
         if len(failed) > 0:
             failed_IDs = sorted(ID for info in infos for ID in info['failed_IDs'])
             raise RuntimeError(f"The workers with the ranks {failed} (of {len(workers)}) have failed (see their messages above). "
@@ -369,7 +405,7 @@ class ForwardModelPydoit:
             tasks_of_partitions.setdefault(self.partition_of(ID), []).append(
                 {'name': f"ID_{ID}"
                  , 'file_dep': self.input_files(ID) + self.extra_file_dep
-                 , 'title': lambda task: f"{task.name} (core {self.rank})" # (display only; the name identifies the task in the database)
+                 , 'title': lambda task: f"{task.name} (rank {self.rank})" # (display only; the name identifies the task in the database)
                  , 'targets': [self.run_dir(ID) + STATUS_FILE]
                  , 'actions': [(self._run_action, [], {'ID': ID, 'theta': self.read_theta(ID).tolist()})]})
         for partition, tasks in sorted(tasks_of_partitions.items()):
@@ -382,13 +418,13 @@ class ForwardModelPydoit:
         self.run_ids([ID])
         return ID
 
-    def run_batch(self, thetas, n_cores=1):
+    def run_batch(self, thetas, n_workers=1):
         """
-        Batch mode: allocates the IDs (in this process), runs all thetas (if not up-to-date) with 'run_ids(IDs, n_cores)'
+        Batch mode: allocates the IDs (in this process), runs all thetas (if not up-to-date) with 'run_ids(IDs, n_workers)'
         and returns their IDs (in the same order).
         """
         IDs = self.allocate_batch(thetas)
-        self.run_ids(IDs, n_cores=n_cores)
+        self.run_ids(IDs, n_workers=n_workers)
         return IDs
 
 def _worker_main(init_kwargs, rank, IDs, rank_dir):

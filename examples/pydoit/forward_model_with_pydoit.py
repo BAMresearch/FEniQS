@@ -6,8 +6,8 @@ Here, the forward model is a QSMForwardModel of a tiny linear-elastic cantilever
 Its reaction force is proportional to E, which makes the results easy to check.
 
     Part 1: Mode I (incremental): one theta at a time.
-    Part 2: Mode II (batches): the master allocates IDs, and n_cores separate processes (workers) run subsets of IDs.
-    Part 3: Running the same thetas again (also with a different number of cores): nothing is run again (even the forward model is not built).
+    Part 2: Mode II (batches): the master allocates IDs, and n_workers separate processes (workers) run subsets of IDs.
+    Part 3: Running the same thetas again (also with a different number of workers): nothing is run again (even the forward model is not built).
 """
 import os
 import shutil
@@ -23,7 +23,7 @@ delete_root_first = False # to start from scratch (otherwise, runs of previous e
 base_inputs = {'setup': {'res_x': 8, 'res_y': 2, 'E': 1000.}} # inputs shared by all runs (the base)
 thetas_incremental = [[1000.], [2000.], [1000.], [5000.], [3000.], [4000.]] # including repeated values
 thetas_batch = thetas_incremental + [[1500.], [2500.], [3500.], [4500.]] # the fourth one is a repetition of the second one
-n_cores = 3 # the number of processes in Mode II
+n_workers = 3 # the number of workers in Mode II
 
 
 ## The definition of the forward model (plain code, which is all a user has to write)
@@ -70,7 +70,7 @@ def get_force(tw, ID):
     """ The results of every run are kept in its folder (here, the file of the built-in 'reaction_forces'). """
     return yamlLoad_asDict(tw.run_dir(ID) + 'reaction_forces.yaml')['force_left_y'][0]
 
-if __name__ == "__main__": # (required for n_cores>1: every worker process imports this script, but must not run the following)
+if __name__ == "__main__": # (required for n_workers>1: every worker process imports this script, but must not run the following)
 
     if delete_root_first and os.path.isdir(root):
         shutil.rmtree(root)
@@ -86,7 +86,7 @@ if __name__ == "__main__": # (required for n_cores>1: every worker process impor
     n_runs = 0 if tw.fw is None else len(tw.fw.records) # (the forward model is not built, if all runs are up-to-date)
     print(f"Number of runs performed by the forward model in this process: {n_runs} (for {len(thetas_incremental)} thetas)")
 
-    ## Part 2: Mode II (batches, in n_cores separate processes)
+    ## Part 2: Mode II (batches, in n_workers separate processes)
     print("\n=== Part 2: Mode II (batches) ===")
     # (a) The master allocates the IDs of the whole batch (only the master allocates IDs).
     master = ForwardModelPydoit(root=root + 'pydoit/', name='cantilever', base_fw_builder_callable=base_fw_builder_callable, run_callable=run_callable
@@ -94,16 +94,16 @@ if __name__ == "__main__": # (required for n_cores>1: every worker process impor
     IDs = master.allocate_batch(thetas_batch)
     print(f"IDs of the batch: {IDs}")
     # (b) The runs are distributed over separate processes (workers), each of which runs its own subset of IDs.
-    master.run_ids(IDs, n_cores=n_cores) # (returns when all workers have finished)
+    master.run_ids(IDs, n_workers=n_workers) # (returns when all workers have finished)
     # (c) Any process can read any result from the folders of the runs.
     for theta, ID in zip(thetas_batch, IDs):
         print(f"theta={theta}: ID={ID}, force_left_y={get_force(master, ID)}")
     print(f"The forward model has been built in this (master) process: {master.fw is not None}")
 
-    ## Part 3: the same thetas again (even with a different number of cores, nothing is run again)
+    ## Part 3: the same thetas again (even with a different number of workers, nothing is run again)
     print("\n=== Part 3: running the same thetas again ===")
     tw_again = ForwardModelPydoit(root=root + 'pydoit/', name='cantilever', base_fw_builder_callable=base_fw_builder_callable, run_callable=run_callable
                                   , base_inputs=base_inputs, verbosity=1)
     IDs_again = tw_again.run_batch(thetas_incremental)
-    IDs_batch_again = tw_again.run_batch(thetas_batch, n_cores=2) # (a different number of cores than in Part 2)
+    IDs_batch_again = tw_again.run_batch(thetas_batch, n_workers=2) # (a different number of workers than in Part 2)
     print(f"IDs: {IDs_again} and {IDs_batch_again}; the forward model has been built in this process: {tw_again.fw is not None}")

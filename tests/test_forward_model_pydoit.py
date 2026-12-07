@@ -34,7 +34,7 @@ def get_tasks(tmp, tag='a', setup=None, base_ID=None, reset_dep=False):
 def run_qsm(fw, theta, run_dir):
     return fw.run(theta, run_dir=run_dir)
 
-# Module-level functions (needed for real processes, which are started by 'spawn' for n_cores>1)
+# Module-level functions (needed for real processes, which are started by 'spawn' for n_workers>1)
 def mp_builder(root_path, base_inputs):
     s = base_inputs['setup']
     model, solve_options = get_minimal_qsm_and_solve_options(root_path, res_x=s['res_x'], res_y=s['res_y'], E=s['E'])
@@ -81,7 +81,7 @@ class TestForwardModelPydoit(unittest.TestCase):
             assert [status(tw, ID)['status'] for ID in (ID1, ID2, ID3)] == ['ok'] * 3
             assert num_runs(tw) == 2 and len(builds) == 1 # (the third is skipped, the model is built once)
             assert np.allclose(force(tw, ID2), 2. * force(tw, ID1), rtol=1e-8)
-            assert status(tw, ID1)['theta'] == [1000.] and status(tw, ID1)['run_id'] == ID1
+            assert status(tw, ID1)['theta'] == [1000.] and status(tw, ID1)['ID'] == ID1
             assert status(tw, ID1)['rank'] == 0 and status(tw, ID1)['build_time_s'] > 0. and status(tw, ID2)['build_time_s'] == 0. # (built for the first run only)
             assert sorted(os.listdir(tw.profiling_dir)) == ['round_0_summary.yaml', 'round_1_summary.yaml'] # (no summary for the skipped third run)
             summary = yamlLoad_asDict(tw.profiling_dir + 'round_1_summary.yaml')
@@ -149,16 +149,16 @@ class TestForwardModelPydoit(unittest.TestCase):
             new_IDs = IDs + master.allocate_batch([[5000.]]) # (only the new one is run, by whichever worker has its partition)
             assert round_of_workers(4, 'v', ids=new_IDs) == 1
 
-    def test_real_processes_for_n_cores_larger_than_one(self):
+    def test_real_processes_for_n_workers_larger_than_one(self):
         with tempfile.TemporaryDirectory() as tmp:
             tw = ForwardModelPydoit(root=tmp + '/store/', name='cantilever', base_fw_builder_callable=mp_builder, run_callable=mp_run_callable
                                     , base_inputs={'setup': SETUP}, verbosity=0)
             thetas = [[1000. + 100. * k] for k in range(6)]
-            IDs = tw.run_batch(thetas, n_cores=3) # (3 processes, each runs 2 IDs)
+            IDs = tw.run_batch(thetas, n_workers=3) # (3 workers, each runs 2 IDs)
             ex = executions(tw, IDs)
             assert len(ex) == 6 and len(set(ex)) == 3 and os.getpid() not in ex # (done by 3 other processes)
             assert tw.fw is None # (this process has not built any model)
-            assert sorted(os.listdir(tw.root_outputs_of_base + 'base_forward_model/')) == [f"built_in_core_{r}" for r in range(3)] # (one per rank)
+            assert sorted(os.listdir(tw.root_outputs_of_base + 'base_forward_model/')) == [f"built_in_rank_{r}" for r in range(3)] # (one per rank)
             assert all(status(tw, ID)['status'] == 'ok' for ID in IDs)
             summary_file = tw.profiling_dir + 'round_0_summary.yaml'
             summary = yamlLoad_asDict(summary_file) # (profiling of the round)
@@ -172,19 +172,19 @@ class TestForwardModelPydoit(unittest.TestCase):
             f = [force(tw, ID) for ID in IDs]
             assert all(np.allclose(f[k], (1. + 0.1 * k) * f[0], rtol=1e-8) for k in range(6))
             status_before = [status(tw, ID) for ID in IDs]
-            for n_cores in (2, 5, 1, 4): # (a different number of processes, or one process: nothing is repeated)
-                assert tw.run_batch(thetas, n_cores=n_cores) == IDs
+            for n_workers in (2, 5, 1, 4): # (a different number of workers, also 1, which is run by the master itself: nothing is repeated)
+                assert tw.run_batch(thetas, n_workers=n_workers) == IDs
                 assert len(executions(tw, IDs)) == 6
             assert tw.fw is None
             assert os.listdir(tw.profiling_dir) == ['round_0_summary.yaml'] # (rounds, which executed nothing, write no summary)
             assert yamlLoad_asDict(summary_file) == summary
             assert [status(tw, ID) for ID in IDs] == status_before # (also the profiling of the runs is not changed by skipping)
-            new_IDs = tw.run_batch(thetas + [[5000.]], n_cores=4) # (only the new theta is run)
+            new_IDs = tw.run_batch(thetas + [[5000.]], n_workers=4) # (only the new theta is run)
             assert new_IDs[:6] == IDs and len(executions(tw, new_IDs)) == 7
             assert sorted(os.listdir(tw.profiling_dir)) == ['round_0_summary.yaml', 'round_1_summary.yaml'] # (the new round has its own summary)
             assert yamlLoad_asDict(tw.profiling_dir + 'round_1_summary.yaml')['n_executed'] == 1
             with self.assertRaises(ValueError):
-                tw.run_ids(IDs, n_cores=0)
+                tw.run_ids(IDs, n_workers=0)
 
     def test_failed_build_is_reported_and_only_the_missing_runs_are_run_again(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -208,12 +208,12 @@ class TestForwardModelPydoit(unittest.TestCase):
             tw = ForwardModelPydoit(root=tmp + '/store/', base_fw_builder_callable=failing_builder, **kwargs)
             IDs = tw.allocate_batch([[1000. + 100. * k] for k in range(4)])
             with self.assertRaises(RuntimeError) as cm:
-                tw.run_ids(IDs, n_cores=2)
+                tw.run_ids(IDs, n_workers=2)
             assert 'not completed' in str(cm.exception) and str(IDs) in str(cm.exception)
             summary = yamlLoad_asDict(tw.profiling_dir + 'round_0_summary.yaml')
             assert summary['failed_IDs'] == IDs and all(r['failed'] for r in summary['ranks'])
             tw_ok = ForwardModelPydoit(root=tmp + '/store/', base_fw_builder_callable=mp_builder, **kwargs) # (the same base)
-            tw_ok.run_ids(IDs, n_cores=2)
+            tw_ok.run_ids(IDs, n_workers=2)
             assert all(status(tw_ok, ID)['status'] == 'ok' for ID in IDs)
 
     def test_forward_models_of_all_processes_are_built_from_the_same_stored_base(self):
