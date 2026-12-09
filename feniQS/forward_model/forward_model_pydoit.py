@@ -11,7 +11,10 @@ TERMINOLOGY of IDs (all integers used throughout this script):
     rank in [0, n_workers-1]:
         The identifier of a parallel worker (a process) within a round
         , where a round is one call of 'run_ids' (one launch of the workers to run a set of IDs).
-        Each partition 'p' of IDs - and all its runs - is handled by the rank: p % n_workers.
+        Each partition 'p' of IDs - and all its runs - is handled by exactly one rank in a round.
+        The master assigns the partitions to the ranks at the start of the round
+        , such that the IDs without 'status.yaml' are balanced (see 'assign_ids_to_ranks').
+            (The simpler rule p % n_workers (implemented in 'shard_ids', but commented out) is not used anymore.)
         So, n_workers larger than NUM_PYDOIT_PARTITIONS is neither effective nor harmful
         , as the surplus ranks get no IDs (no process is started for them).
         The workers started by 'run_ids' are pinned to cores (on Linux), where the lowest core is taken last.
@@ -72,15 +75,13 @@ class ForwardModelPydoit:
             2. 'run_ids(IDs, n_workers)' starts 'n_workers' separate processes (workers), each with its own rank (0 to n_workers-1).
                In each process, a worker first constructs this object with 'base_ID' of the stored base_inputs.
                This guarantees that the base fw object is identical for all runs and all processes.
-               Then the worker runs its subset of the IDs (see 'shard_ids' for the deterministic assignment of IDs to ranks).
+               Then the worker runs its subset of the IDs (see 'assign_ids_to_ranks' for the assignment of IDs to ranks).
                A worker never allocates any ID, as all IDs are allocated by the master (in 1).
                The master only waits for all workers to finish (it builds no fw itself), and raises an error if any worker has failed.
             ('run_batch(thetas, n_workers)' does 1 and 2 together. With n_workers=1 (default), everything runs in this process.)
             NOTE for n_workers>1: The workers are started by the 'spawn' method of 'multiprocessing', which requires that:
                 - 'base_fw_builder_callable' and 'run_callable' are importable (functions defined at the module level, not lambda or local functions).
                 - The script, which calls it, is protected by: if __name__ == "__main__": ... (otherwise, each worker would run the script again).
-            Alternatively, workers can be started by any external launcher (e.g. MPI or SLURM) with their own ranks,
-            where each of them runs (a new object with 'base_ID') 'run_ids(shard_ids(IDs, rank, n_workers))'.
 
         PARTITIONS:
             Every ID belongs to one of NUM_PYDOIT_PARTITIONS partitions, whose ID is (ID % NUM_PYDOIT_PARTITIONS)
@@ -89,8 +90,8 @@ class ForwardModelPydoit:
             A "round" is one launch of a group of workers (with a given number of workers/ranks, n_workers)
             to run a set of IDs, until all of them have finished.
             In each round, a partition is handled by exactly one worker/rank, so that no database is written by two processes/ranks.
-            Each worker's rank, which handles an ID, is: (ID % NUM_PYDOIT_PARTITIONS) % n_workers (see 'shard_ids').
-            It can differ in every round with a different number of workers, so the same ID may be handled by a different rank when the number of workers alters.
+            Which rank handles a partition is decided by the master at the start of every round (see 'assign_ids_to_ranks').
+            So, the same ID may be handled by a different rank in another round (e.g. with a different number of workers, or when other IDs are completed already).
             However, the up-to-dateness of an ID is always tracked in the same database file, which depends only on the ID (its partition),
             and never on the rank (the number of workers).
             Therefore, repeating a request with a different number of workers (or in a single process) never repeats any run.
@@ -252,13 +253,56 @@ class ForwardModelPydoit:
     def read_theta(self, ID):
         return np.array(yamlLoad_asDict(self.input_dir(ID) + 'theta.yaml')['theta'], dtype=float)
 
+    # NOTE: 'shard_ids' is commented out, since it is not used anymore: 'run_ids' uses 'assign_ids_to_ranks' instead.
+    # 'shard_ids' gives every rank the partitions p with p % n_workers == rank, which depends on the IDs only (not on the completed runs).
+    # So, if the remaining IDs of a partially finished round are of one residue class modulo n_workers (e.g. since one rank was slow),
+    # all of them go to the same one rank in a second round, and the benefit of the parallelization is lost.
+    # 'assign_ids_to_ranks' balances the IDs without 'status.yaml' over the ranks, perfectly if no two of them are in the same partition.
+    # IDs of the same partition always stay on one rank, since every partition can be handled by exactly one rank at any time (one database, one writer).
+    # @staticmethod
+    # def shard_ids(IDs, rank, n_workers):
+    #     """
+    #     The unique IDs, which belong to the worker 'rank' (0 to n_workers-1). It is deterministic and by whole partitions
+    #     (partition modulo n_workers), so that each partition (with its database) is handled by exactly one worker.
+    #     It depends on the IDs only (not on the completed runs).
+    #     """
+    #     return [ID for ID in dict.fromkeys(IDs) if ForwardModelPydoit.partition_of(ID) % n_workers == rank]
+
     @staticmethod
-    def shard_ids(IDs, rank, n_workers):
+    def _assign_partitions_to_ranks(n_IDs_to_run_per_partition, n_workers):
         """
-        The unique IDs, which belong to the worker 'rank' (0 to n_workers-1). It is deterministic and by whole partitions
-        (partition modulo n_workers), so that each partition (with its database) is handled by exactly one worker.
+        Returns {rank: [partitions]} for a round with n_workers ranks, where every partition goes to exactly one rank (one database, one writer).
+        n_IDs_to_run_per_partition: {partition: the number of its IDs, which certainly have to be run}, for all partitions of the round.
+        The partitions with such IDs come first, the largest ones first, each to the rank with the fewest IDs to run so far.
+        The other partitions (none of their IDs is known to have to be run) are given round-robin to all ranks, since some of them may still have to be run.
         """
-        return [ID for ID in dict.fromkeys(IDs) if ForwardModelPydoit.partition_of(ID) % n_workers == rank]
+        partitions_of_rank = {rank: [] for rank in range(n_workers)}
+        load = [0] * n_workers # the number of IDs to run per rank so far
+        # the partitions with IDs to run: each to the rank with the lowest load (the lowest rank, if equal)
+        for p in sorted((p for p in n_IDs_to_run_per_partition if n_IDs_to_run_per_partition[p] > 0), key=lambda p: (-n_IDs_to_run_per_partition[p], p)):
+            rank = min(range(n_workers), key=lambda r: (load[r], r))
+            partitions_of_rank[rank].append(p)
+            load[rank] += n_IDs_to_run_per_partition[p]
+        # the other partitions: round-robin
+        for i, p in enumerate(sorted(p for p in n_IDs_to_run_per_partition if n_IDs_to_run_per_partition[p] == 0)):
+            partitions_of_rank[i % n_workers].append(p)
+        return partitions_of_rank
+
+    def assign_ids_to_ranks(self, IDs, n_workers):
+        """
+        Returns {rank: IDs} for a round with n_workers ranks.
+        All IDs of a partition go to the same rank (see '_assign_partitions_to_ranks').
+        The IDs without 'status.yaml' (related to incomplete runs) are identified here, so call it once in the master, before any worker starts.
+        This information is used to better balance the distribution of the IDs to the ranks, so that the workers finish at about the same time.
+        """
+        partitions = {} # the IDs of every partition
+        for ID in dict.fromkeys(IDs):
+            partitions.setdefault(self.partition_of(ID), []).append(ID)
+        # the number of IDs, which certainly have to be run (without status.yaml), in every partition:
+        n_IDs_to_run_per_partition = {p: sum(not os.path.isfile(self.run_dir(ID) + STATUS_FILE) for ID in partition_IDs)
+                                      for p, partition_IDs in partitions.items()}
+        partitions_of_rank = self._assign_partitions_to_ranks(n_IDs_to_run_per_partition, n_workers)
+        return {rank: [ID for p in ps for ID in partitions[p]] for rank, ps in partitions_of_rank.items()} # the IDs of the partitions of every rank
 
     def _dump_status(self, ID, theta, status, message, computation_time_s, build_time_s, started_at):
         d = {'ID': ID, 'theta': [float(t) for t in theta], 'status': status, 'message': message
@@ -292,8 +336,9 @@ class ForwardModelPydoit:
         """
         Runs the (unique) IDs as pydoit tasks (up-to-date ones are skipped).
         n_workers=1: in this process, one partition after the other (each with its own database).
-        n_workers>1: in n_workers separate processes (workers), where the rank r of a worker runs 'shard_ids(IDs, r, n_workers)' (see MODE II).
-            This call returns when all workers have finished, and raises a RuntimeError if any of them has failed.
+        n_workers>1: in n_workers separate processes (workers)
+        , where each worker runs the IDs assigned to its rank by 'assign_ids_to_ranks' (see MODE II).
+        This call returns when all workers have finished, and raises a RuntimeError if any of them has failed.
         Whatever the number of processes, a RuntimeError is also raised if any of the IDs is not completed (has no 'status.yaml')
         , e.g. since the build of the fw has failed.
         A failed task does not stop the other IDs (continue_on_failure=True in using run_pydoit_task).
@@ -302,7 +347,11 @@ class ForwardModelPydoit:
         if not (isinstance(n_workers, (int, np.integer)) and n_workers >= 1):
             raise ValueError(f"'n_workers' must be a positive integer. Got {n_workers}.")
         IDs = list(dict.fromkeys(IDs))
-        shards = {rank: self.shard_ids(IDs, rank, n_workers) for rank in range(n_workers)} if n_workers > 1 else {self.rank: IDs}
+        if n_workers > 1:
+            # (the master reads, which IDs have no 'status.yaml', once here, before any worker starts)
+            shards = self.assign_ids_to_ranks(IDs, n_workers)
+        else:
+            shards = {self.rank: IDs}
         shards = {rank: s for rank, s in shards.items() if len(s) > 0} # (no process for a rank without any ID)
         t_round = time.perf_counter()
         if len(shards) <= 1:

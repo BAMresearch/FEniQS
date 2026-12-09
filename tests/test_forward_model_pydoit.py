@@ -122,15 +122,60 @@ class TestForwardModelPydoit(unittest.TestCase):
             thetas = [[1000.], [2000.], [3000.], [2000.]]
             IDs = master.allocate_batch(thetas) # (by one process)
             assert IDs[1] == IDs[3] and len(set(IDs)) == 3
+            shards = master.assign_ids_to_ranks(IDs, 2) # (by the master, before any worker runs)
             for rank, tw in enumerate(workers):
-                tw.run_ids(tw.shard_ids(IDs, rank, 2))
+                tw.run_ids(shards[rank])
             assert sum(num_runs(tw) for tw in workers) == 3 and all(num_runs(tw) > 0 for tw in workers)
             assert num_runs(master) == 0 # (the master has not built any model)
+            shards = master.assign_ids_to_ranks(IDs, 2) # (again by the master, now all runs are completed)
             for rank, tw in enumerate(workers): # a second round does not repeat anything
-                tw.run_ids(tw.shard_ids(IDs, rank, 2))
+                tw.run_ids(shards[rank])
             assert sum(num_runs(tw) for tw in workers) == 3
             f = [force(master, ID) for ID in IDs] # (the results are in the folders of runs, whichever worker ran them)
             assert np.allclose(f[1], 2. * f[0], rtol=1e-8) and np.allclose(f[2], 3. * f[0], rtol=1e-8)
+
+    def test_assignment_of_partitions_to_ranks(self):
+        assign = ForwardModelPydoit._assign_partitions_to_ranks
+        def n_to_run_of(**kwargs): # (all 64 partitions, with the given numbers of IDs without status.yaml, e.g. p5=1)
+            n_to_run = {p: 0 for p in range(64)}
+            n_to_run.update({int(k[1:]): v for k, v in kwargs.items()})
+            return n_to_run
+        cases = ((6, n_to_run_of(p5=1, p11=1, p17=1, p23=1)) # (all of one residue class modulo 6)
+                 , (4, n_to_run_of()) # (none)
+                 , (3, n_to_run_of(**{f"p{p}": 1 for p in range(7)}))
+                 , (100, n_to_run_of(p1=2, p2=1)) # (more ranks than partitions)
+                 , (2, n_to_run_of(p0=3, p1=3, p2=2, p3=2, p4=2)))
+        for n_workers, n_to_run in cases:
+            partitions_of_rank = assign(n_to_run, n_workers)
+            assert sorted(partitions_of_rank.keys()) == list(range(n_workers))
+            assert sorted(p for ps in partitions_of_rank.values() for p in ps) == list(range(64)) # (every partition to exactly one rank)
+            load = [sum(n_to_run[p] for p in ps) for ps in partitions_of_rank.values()] # (the IDs without status per rank)
+            assert max(load) - min(load) <= max(n_to_run.values()) # (balanced, up to the largest partition)
+            assert partitions_of_rank == assign(n_to_run, n_workers) # (deterministic)
+        # the partitions with one ID without status.yaml each are spread to different ranks (as many as there are ranks)
+        partitions_of_rank = assign(cases[0][1], 6)
+        assert len([ps for ps in partitions_of_rank.values() if any(cases[0][1][p] > 0 for p in ps)]) == 4
+
+    def test_assignment_of_ids_to_ranks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tw, _ = get_tasks(tmp)
+            partition_of = ForwardModelPydoit.partition_of
+            IDs = list(range(200)) # (several IDs per partition, as there are 64 partitions)
+            IDs_without_status = [1, 65, 5, 11, 17, 23] # (the IDs 1 and 65 are in one partition)
+            for ID in IDs: # (all runs are completed, except the following ones)
+                if ID not in IDs_without_status:
+                    os.makedirs(tw.run_dir(ID), exist_ok=True)
+                    open(tw.run_dir(ID) + STATUS_FILE, 'w').close()
+            shards = tw.assign_ids_to_ranks(IDs, 6)
+            assert sorted(shards.keys()) == list(range(6))
+            assert sorted(ID for s in shards.values() for ID in s) == IDs # (every ID exactly once)
+            rank_of = {ID: rank for rank, s in shards.items() for ID in s}
+            for p in range(64): # (all IDs of a partition are handled by one rank)
+                assert len({rank_of[ID] for ID in IDs if partition_of(ID) == p}) == 1
+            assert rank_of[1] == rank_of[65]
+            # the partitions 5, 11, 17, 23 (of one residue class modulo 6) and the partition 1 (two IDs) are spread: loads 2, 1, 1, 1, 1 on 5 ranks
+            assert len({rank_of[ID] for ID in (1, 5, 11, 17, 23)}) == 5
+            assert shards == tw.assign_ids_to_ranks(IDs, 6) # (deterministic)
 
     def test_a_different_number_of_workers_does_not_repeat_runs(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -139,8 +184,9 @@ class TestForwardModelPydoit(unittest.TestCase):
             IDs = master.allocate_batch(thetas)
             def round_of_workers(n_workers, tag, ids=IDs): # (returns the number of runs of all workers)
                 workers = [get_tasks(tmp, tag=f"{tag}{r}", base_ID=master.base_ID)[0] for r in range(n_workers)]
+                shards = master.assign_ids_to_ranks(ids, n_workers) # (by the master, before any worker runs)
                 for rank, tw in enumerate(workers):
-                    tw.run_ids(tw.shard_ids(ids, rank, n_workers))
+                    tw.run_ids(shards[rank])
                 return sum(num_runs(tw) for tw in workers)
             assert round_of_workers(3, 'x') == 8
             assert round_of_workers(2, 'y') == 0 # (nothing is repeated, although the distribution of tasks over workers is different)
